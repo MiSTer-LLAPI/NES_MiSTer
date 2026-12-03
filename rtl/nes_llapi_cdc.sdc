@@ -47,7 +47,7 @@ namespace eval ::nes_llapi_cdc {
         bound $port request_level arrived_meta
         bound $port captured_level returned_meta
         # These stages must survive and retain ordinary same-clock timing.
-        foreach leaf {arrived_sync returned_sync} {exact $port $leaf}
+        foreach leaf {arrived_sync returned_sync audit_parity} {exact $port $leaf}
     }
     if {$applied != 222} {error "NES LLAPI CDC: incomplete physical net coverage"}
 }

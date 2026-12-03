@@ -24,6 +24,12 @@ module llapi_snapshot_cdc #(
     reg previously_valid;
     reg clear_queued, sample_queued;
     reg [WIDTH-1:0] newest;
+    // Keep every captured raw-report bit in the fitted timing graph, including
+    // fields unused by the NES gamepad/peripheral mapping. noprune alone keeps
+    // fanout-free registers physically but TimeQuest can omit those nodes.
+    // This destination-clock observer has feedback and no path to gameplay or
+    // the mailbox handshake. It does not establish physical CDC acceptance.
+    (* preserve, noprune *) reg audit_parity;
     wire clear_event = previously_valid && !src_valid;
     wire sample_event = src_valid && (src_update || !previously_valid);
 
@@ -73,6 +79,11 @@ module llapi_snapshot_cdc #(
                 end
             endcase
         end
+    end
+
+    always @(posedge dst_clk or posedge dst_reset) begin
+        if (dst_reset) audit_parity <= 1'b0;
+        else if (dst_update) audit_parity <= audit_parity ^ (^dst_data);
     end
 
     always @(posedge dst_clk or posedge dst_reset) begin

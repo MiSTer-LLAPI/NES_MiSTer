@@ -92,7 +92,7 @@ def main():
     sources = [ROOT / 'rtl' / (name + '.sv') for name in
                ('llapi', 'llapi_snapshot_cdc', 'nes_llapi_profile')]
     hashed = sources + [ROOT / p for p in ('NES.sv', 'files.qip', 'rtl/nes_llapi_cdc.sdc')]
-    cases = [('tb_nes_profiles', []), ('tb_nes_serial', [])]
+    cases = [('tb_nes_profiles', []), ('tb_nes_serial', []), ('tb_cdc_observer', [])]
     cases += [('tb_snapshot_cdc', ['-Ptb_snapshot_cdc.WIDTH=112',
                                   f'-Ptb_snapshot_cdc.DEST_HALF={half}'])
               for half in (7, 23, 24)]

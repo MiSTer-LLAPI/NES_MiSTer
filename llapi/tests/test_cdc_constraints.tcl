@@ -6,7 +6,7 @@ foreach port {1 2} {
     set prefix [format {emu|llapi_snapshot_cdc:llapi_bridge%d|} $port]
     for {set bit 0} {$bit < 113} {incr bit} {lappend fixtures $prefix[format {holding[%d]} $bit]}
     for {set bit 0} {$bit < 112} {incr bit} {lappend fixtures $prefix[format {dst_data[%d]} $bit]}
-    foreach leaf {dst_valid request_level captured_level arrived_meta arrived_sync returned_meta returned_sync} {
+    foreach leaf {dst_valid request_level captured_level arrived_meta arrived_sync returned_meta returned_sync audit_parity} {
         lappend fixtures $prefix$leaf
     }
 }
@@ -43,6 +43,9 @@ proc run {label names wanted_failure} {
 run complete $fixtures 0
 run missing_data [lreplace $fixtures 13 13] 1
 run duplicate_register [concat $fixtures [list [lindex $fixtures 0]]] 1
+set observer [lsearch -glob $fixtures {*llapi_bridge1|audit_parity}]
+if {$observer < 0} {error "missing observer fixture"}
+run missing_observer [lreplace $fixtures $observer $observer] 1
 set alias [string map [list {holding[0]} holdingA0B] [lindex $fixtures 0]]
 run ambiguous_bracket_match [concat $fixtures [list $alias]] 1
 puts "PASS CDC Tcl inventory:222uniquephysicalbounds;missing/duplicate/ambiguousreject"
