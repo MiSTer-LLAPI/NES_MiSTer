@@ -106,7 +106,9 @@ module LLAPI
 	output [7:0]  LLAPI_TYPE,     // Enumerated controller type, passed to core
 	output [7:0]  LLAPI_MODES,    // Modes that the bliss box may be in, passed to core
 	output [31:0] LLAPI_BUTTONS,  // Vector of buttons, 1 == pressed, passed to core
-	output [71:0] LLAPI_ANALOG    // Unsigned 8 bit vector of analog axis, passed to core
+	output [71:0] LLAPI_ANALOG,   // Unsigned 8 bit vector of analog axis, passed to core
+	output reg    LLAPI_VALID = 1'b0, // A complete coherent status report exists
+	output reg    LLAPI_UPDATE = 1'b0 // One clock pulse when that report changes
 );
 
 // Commands
@@ -196,17 +198,11 @@ assign LLAPI_ANALOG = lljs_analog;
 assign LLAPI_MODES = lljs_modes;
 assign LLAPI_EN = enable;
 
-always_comb begin
-	if (latch) begin
-		IO_LATCH_OUT <= 1'b0;
-		IO_DATA_OUT <= data_out;
-	end else begin
-		IO_LATCH_OUT <= 1'b1;
-		IO_DATA_OUT <= 1'b1;
-	end
-end
+assign IO_LATCH_OUT = ~latch;
+assign IO_DATA_OUT = latch ? data_out : 1'b1;
 
 always_ff @(posedge CLK_50M) begin
+	LLAPI_UPDATE <= 1'b0;
 	if (ENABLE) begin
 	old_sync <= new_sync;
 	new_sync <= LLAPI_SYNC;
@@ -260,6 +256,8 @@ always_ff @(posedge CLK_50M) begin
 				if (count > TIME_WAIT) begin
 					if (stage != READ_IDLE) begin // IO timeout, device disconnect/defunct
 						enable <= 1'b0;
+						LLAPI_VALID <= 1'b0;
+						LLAPI_UPDATE <= 1'b1;
 						poll_offset <= 0;
 						poll_time <= poll_offset_latch > TIME_BUFFER ? poll_offset_latch : TIME_POLL;
 						poll_offset_latch <= 21'd350000;
@@ -346,7 +344,9 @@ always_ff @(posedge CLK_50M) begin
 			if (~is_latched) begin // Accounts from random timing errors or unexpected events
 				cycle <= 0;
 				state <= STATE_IDLE;
-			end if (cycle == (TIME_BIT_H + (TIME_BIT_R >> 1))) begin // latch in the middle of the data window
+				LLAPI_VALID <= 1'b0;
+				LLAPI_UPDATE <= 1'b1;
+			end else if (cycle == (TIME_BIT_H + (TIME_BIT_R >> 1))) begin // latch in the middle of the data window
 				read_buffer[read_byte][read_bit] <= ~data_in;
 				read_bit <= read_bit + 1'b1;
 			end else if (cycle >= TIME_BIT_H + TIME_BIT_R) begin
@@ -354,19 +354,24 @@ always_ff @(posedge CLK_50M) begin
 				if (read_bit == 3'h0) begin // This relies on overflow behavior
 					if (read_byte == 0) begin
 						if (stage == READ_STATUS) begin
-							lljs_type <= read_buffer[0];
+							// A type change revokes the old mapping immediately. The
+							// new identity is published with its complete payload.
+							if (read_buffer[0] != lljs_type) LLAPI_VALID <= 1'b0;
 						end else if (stage == READ_MODES) begin
 							lljs_modes <= read_buffer[0];
 						end
-					end else if (read_byte == 'd12) begin
+					end else if (read_byte == 'd12 && stage == READ_STATUS) begin
+						lljs_type <= read_buffer[0];
+						LLAPI_VALID <= 1'b1;
+						LLAPI_UPDATE <= 1'b1;
 						lljs_buttons[31:0] <= {
 							4'd0, 
-							(read_buffer[12][3] ? 4'd0 :
+								(read_buffer[12] >= 8'd8 ? 4'd0 :
 							{
 								(read_buffer[12][2:0] == 3'h0 || read_buffer[12][2:0] == 3'h1 || read_buffer[12][2:0] == 3'h7), //U
 								(read_buffer[12][2:0] == 3'h4 || read_buffer[12][2:0] == 3'h3 || read_buffer[12][2:0] == 3'h5), //D
 								(read_buffer[12][2:0] == 3'h6 || read_buffer[12][2:0] == 3'h5 || read_buffer[12][2:0] == 3'h7), //L
-								(read_buffer[12][2:0] == 3'h2 || read_buffer[12][2:0] == 3'h1 || read_buffer[12][2:0] == 3'h3), //R
+									(read_buffer[12][2:0] == 3'h2 || read_buffer[12][2:0] == 3'h1 || read_buffer[12][2:0] == 3'h3) //R
 							}),
 							read_buffer[3],
 							read_buffer[2],
@@ -409,6 +414,7 @@ always_ff @(posedge CLK_50M) begin
 			if (cycle >= TIME_WAIT) begin // bliss box holds the line low for about 3us after reply
 				if (stage == READ_STATUS) begin // de-analog the dpad on controllers without analog
 					if (lljs_modes[7]) begin
+						LLAPI_UPDATE <= 1'b1;
 						lljs_buttons[27] <= lljs_buttons[27] | (lljs_analog[15:8] < 'd50);
 						lljs_buttons[26] <= lljs_buttons[26] | (lljs_analog[15:8] > 'd200);
 						lljs_buttons[25] <= lljs_buttons[25] | (lljs_analog[7:0]  < 'd50);
@@ -424,6 +430,7 @@ always_ff @(posedge CLK_50M) begin
 		end
 
 		default: begin
+			LLAPI_VALID <= 1'b0;
 			cycle <= 0;
 			count <= 0;
 			stage <= READ_IDLE;
@@ -431,8 +438,28 @@ always_ff @(posedge CLK_50M) begin
 		end
 	endcase
 	end else begin
+		LLAPI_VALID <= 1'b0;
+		LLAPI_UPDATE <= 1'b0;
 		latch <= 1'b0;
+		is_latched <= 1'b0;
 		enable <= 1'b0;
+		cycle <= 0;
+		count <= 0;
+		poll_offset <= 0;
+		poll_counter <= 0;
+		poll_offset_latch <= TIME_POLL;
+		sync_counter <= 0;
+		poll_time <= TIME_POLL;
+		read_bit <= 0;
+		read_byte <= 0;
+		read_length <= 0;
+		write_buffer <= 0;
+		write_length <= 0;
+		data_out <= 1'b1;
+		data_in <= 1'b1;
+		old_data <= 1'b1;
+		old_sync <= 1'b0;
+		new_sync <= 1'b0;
 		lljs_analog <= 0;
 		lljs_buttons <= 0;
 		lljs_modes <= 0;

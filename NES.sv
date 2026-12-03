@@ -740,188 +740,132 @@ zapper zap (
 //////////////////   LLAPI   ///////////////////
 
 wire llapi_latch_o, llapi_latch_o2, llapi_data_o, llapi_data_o2;
+wire [31:0] llapi_raw_buttons, llapi_raw_buttons2;
+wire [71:0] llapi_raw_analog, llapi_raw_analog2;
+wire [7:0] llapi_raw_type, llapi_raw_type2;
+wire llapi_raw_en, llapi_raw_en2, llapi_raw_valid, llapi_raw_valid2;
+wire llapi_raw_update, llapi_raw_update2;
 wire [31:0] llapi_buttons, llapi_buttons2;
 wire [71:0] llapi_analog, llapi_analog2;
-wire [7:0]  llapi_type, llapi_type2;
-wire llapi_en, llapi_en2;
+wire [7:0] llapi_type, llapi_type2;
+wire use_llapi, use_llapi2;
 reg [4:0] joypad1_data, joypad2_data;
 
-wire [7:0] joy_ll_a;
-wire [7:0] joy_ll_b;
+// Reset both mailbox domains together, then release on their own clocks.
+// A PLL lock loss must also discard a held report before the core clock returns.
+wire llapi_reset = RESET | OSD_STATUS | ~clock_locked;
+(* async_reg = "true" *) reg [1:0] llapi_src_release = 2'b11;
+(* async_reg = "true" *) reg [1:0] llapi_dst_release = 2'b11;
+always @(posedge CLK_50M or posedge llapi_reset)
+    if (llapi_reset) llapi_src_release <= 2'b11;
+    else llapi_src_release <= {llapi_src_release[0], 1'b0};
+always @(posedge clk or posedge llapi_reset)
+    if (llapi_reset) llapi_dst_release <= 2'b11;
+    else llapi_dst_release <= {llapi_dst_release[0], 1'b0};
+wire llapi_src_reset = llapi_src_release[1];
+wire llapi_dst_reset = llapi_dst_release[1];
 
-//Assign (DOWN + START + FIRST BUTTON) Combinaison to bring the OSD up - P1 and P2 ports.
-wire llapi_osd = (llapi_buttons[26] && llapi_buttons[5] && llapi_buttons[0]) || (llapi_buttons2[26] && llapi_buttons2[5] && llapi_buttons2[0]);
+// This core has always rejected identities 0 (absent/ambiguous) and 255 (searching).
+wire llapi_accept = llapi_raw_en && llapi_raw_valid &&
+                   llapi_raw_type != 8'd0 && llapi_raw_type != 8'hff;
+wire llapi_accept2 = llapi_raw_en2 && llapi_raw_valid2 &&
+                    llapi_raw_type2 != 8'd0 && llapi_raw_type2 != 8'hff;
 
-
-// Indexes:
-// 0 = D+    = P1 Latch
-// 1 = D-    = P1 Data
-// 2 = TX-   = LLAPI Enable
-// 3 = GND_d = N/C
-// 4 = RX+   = P2 Latch
-// 5 = RX-   = P2 Data
-
-always_comb begin
-	//USER_OUT = 6'b111111;
-	joypad1_data = {2'b0, mic, paddle_en & paddle_btn, joypad_bits[0]};
-	joypad2_data = joypad_bits2[0];
-
-	// periphery on port 2
-	if (use_llapi_gun)        joypad2_data[4:3] = {llapi_buttons[0],~llapi_buttons[1]};
-	else if (use_llapi_gun2)        joypad2_data[4:3] = {llapi_buttons2[0],~llapi_buttons2[1]};
-	else if (lightgun_en)        joypad2_data[4:3] = {trigger,light};
-	if (paddle_en)          joypad2_data[4:1] = {joypad_d4[0], paddle_btn, 1'b0, joypad_d4[0]};
-	if (status[34:32] == 6) joypad2_data[4:3] = {joypad_d4[0], joypad_d3[0]};
-	if (status[34:32] == 7) joypad2_data[4:1] = ~famtr;
-
-	/*if (raw_serial) begin
-		USER_OUT[0]  = joypad_out[0];
-		USER_OUT[1]  = ~joy_swap ? ~joypad_clock[1] : ~joypad_clock[0];
-		joypad1_data = {2'b0, mic, 1'b0, ~joy_swap ? joypad_bits[0] : ~USER_IN[5]};
-		joypad2_data = {serial_d4, ~USER_IN[2], 2'b00, ~joy_swap ? ~USER_IN[5] : joypad_bits2[0]};
-	end else if (llapi_select) begin*/
-		USER_OUT[0] = llapi_latch_o;
-		USER_OUT[1] = llapi_data_o;
-		USER_OUT[2] = OSD_STATUS; //LED on Blister
-		USER_OUT[4] = llapi_latch_o2;
-		USER_OUT[5] = llapi_data_o2;
-	//end
-end
-
-//Port 1 conf
-
-LLAPI llapi
-(
-	.CLK_50M(CLK_50M),
-	.LLAPI_SYNC(joypad_out[0]),
-	.IO_LATCH_IN(USER_IN[0]),
-	.IO_LATCH_OUT(llapi_latch_o),
-	.IO_DATA_IN(USER_IN[1]),
-	.IO_DATA_OUT(llapi_data_o),
-	.ENABLE(~OSD_STATUS),
-	.LLAPI_BUTTONS(llapi_buttons),
-	.LLAPI_ANALOG(llapi_analog),
-	.LLAPI_TYPE(llapi_type),
-	.LLAPI_EN(llapi_en),
-	.fast(use_llapi_gun)
+LLAPI llapi (
+    .CLK_50M(CLK_50M), .LLAPI_SYNC(joypad_out[0]),
+    .IO_LATCH_IN(USER_IN[0]), .IO_LATCH_OUT(llapi_latch_o),
+    .IO_DATA_IN(USER_IN[1]), .IO_DATA_OUT(llapi_data_o),
+    .ENABLE(~llapi_src_reset), .LLAPI_BUTTONS(llapi_raw_buttons),
+    .LLAPI_ANALOG(llapi_raw_analog), .LLAPI_TYPE(llapi_raw_type),
+    .LLAPI_EN(llapi_raw_en), .LLAPI_VALID(llapi_raw_valid),
+    .LLAPI_UPDATE(llapi_raw_update),
+    // Keep Zapper fast polling entirely in the 50 MHz source domain.
+    .fast(llapi_accept && llapi_raw_type == 8'd28)
+);
+LLAPI llapi2 (
+    .CLK_50M(CLK_50M), .LLAPI_SYNC(joypad_out[0]),
+    .IO_LATCH_IN(USER_IN[4]), .IO_LATCH_OUT(llapi_latch_o2),
+    .IO_DATA_IN(USER_IN[5]), .IO_DATA_OUT(llapi_data_o2),
+    .ENABLE(~llapi_src_reset), .LLAPI_BUTTONS(llapi_raw_buttons2),
+    .LLAPI_ANALOG(llapi_raw_analog2), .LLAPI_TYPE(llapi_raw_type2),
+    .LLAPI_EN(llapi_raw_en2), .LLAPI_VALID(llapi_raw_valid2),
+    .LLAPI_UPDATE(llapi_raw_update2),
+    .fast(llapi_accept2 && llapi_raw_type2 == 8'd28)
 );
 
-//Port 2 conf
-
-LLAPI llapi2
-(
-	.CLK_50M(CLK_50M),
-	.LLAPI_SYNC(joypad_out[0]),
-	.IO_LATCH_IN(USER_IN[4]),
-	.IO_LATCH_OUT(llapi_latch_o2),
-	.IO_DATA_IN(USER_IN[5]),
-	.IO_DATA_OUT(llapi_data_o2),
-	.ENABLE(~OSD_STATUS),
-	.LLAPI_BUTTONS(llapi_buttons2),
-	.LLAPI_ANALOG(llapi_analog2),
-	.LLAPI_TYPE(llapi_type2),
-	.LLAPI_EN(llapi_en2),
-	.fast(use_llapi_gun2)
+llapi_snapshot_cdc #(.WIDTH(112)) llapi_bridge1 (
+    .src_clk(CLK_50M), .src_reset(llapi_src_reset),
+    .src_valid(llapi_accept), .src_update(llapi_raw_update),
+    .src_data({llapi_raw_type, llapi_raw_analog, llapi_raw_buttons}),
+    .dst_clk(clk), .dst_reset(llapi_dst_reset), .dst_valid(use_llapi),
+    .dst_update(), .dst_data({llapi_type, llapi_analog, llapi_buttons})
+);
+llapi_snapshot_cdc #(.WIDTH(112)) llapi_bridge2 (
+    .src_clk(CLK_50M), .src_reset(llapi_src_reset),
+    .src_valid(llapi_accept2), .src_update(llapi_raw_update2),
+    .src_data({llapi_raw_type2, llapi_raw_analog2, llapi_raw_buttons2}),
+    .dst_clk(clk), .dst_reset(llapi_dst_reset), .dst_valid(use_llapi2),
+    .dst_update(), .dst_data({llapi_type2, llapi_analog2, llapi_buttons2})
 );
 
-// controller id is 0 if there is either an Atari controller or no controller
-// if id is 0, assume there is no controller
-// also check for 255 ('Searching mode') and treat that as 'no controller' as well
-wire use_llapi  = llapi_en && ((|llapi_type  && ~(&llapi_type))); //  || llapi_button_pressed);
-wire use_llapi2 = llapi_en2 && ((|llapi_type2 && ~(&llapi_type2))); // || llapi_button_pressed2);
+wire [7:0] joy_ll_a, joy_ll_b, llapi_owned_a, llapi_owned_b;
+wire llapi_osd_a, llapi_osd_b;
+wire use_llapi_gun, use_llapi_gun2, use_llapi_paddle, use_llapi_paddle2;
+wire llapi_osd = llapi_osd_a | llapi_osd_b;
+nes_llapi_profile llapi_profile1 (
+    .valid(use_llapi), .controller_type(llapi_type),
+    .buttons(llapi_buttons), .analog(llapi_analog),
+    .mapped(joy_ll_a), .owned(llapi_owned_a), .osd(llapi_osd_a),
+    .gun(use_llapi_gun), .paddle(use_llapi_paddle)
+);
+nes_llapi_profile llapi_profile2 (
+    .valid(use_llapi2), .controller_type(llapi_type2),
+    .buttons(llapi_buttons2), .analog(llapi_analog2),
+    .mapped(joy_ll_b), .owned(llapi_owned_b), .osd(llapi_osd_b),
+    .gun(use_llapi_gun2), .paddle(use_llapi_paddle2)
+);
 
-//Light gun mapping
-wire use_llapi_gun = use_llapi && llapi_type == 8'd28;
-wire use_llapi_gun2 = use_llapi2 && llapi_type2 == 8'd28;
+// Preserve physical player identity; USB fills only functions absent on that pad.
+// The existing joy_swap and FourScore serialization below remain unchanged.
+assign nes_joy_A = (joy_usb_0 & ~llapi_owned_a) | joy_ll_a;
+assign nes_joy_B = (joy_usb_1 & ~llapi_owned_b) | joy_ll_b;
+assign nes_joy_C = joy_usb_2;
+assign nes_joy_D = joy_usb_3;
 
-//Paddle mapping
-wire use_llapi_paddle = use_llapi && (llapi_type == 8'd41) || (llapi_type == 8'd42) ||  (llapi_type == 8'd30) || (llapi_type == 8'd7);
-wire use_llapi_paddle2 = use_llapi2 && (llapi_type2 == 8'd41) || (llapi_type2 == 8'd42) ||  (llapi_type2 == 8'd30) || (llapi_type2 == 8'd7);
-
-//Paddle Assignement : if LLAPI is enabled, shift USB controllers over to the next available player slot
-wire [7:0] pdl[4];
-always_comb begin
-	if (use_llapi_paddle && use_llapi_paddle2) begin
-		pdl[0] = llapi_analog[63:56];
-		pdl[1] = llapi_analog2[63:56];
-		pdl[2] = pdl_usb[0];
-		pdl[3] = pdl_usb[1];
-	end else if (use_llapi_paddle || use_llapi_paddle2) begin
-		pdl[0] = use_llapi_paddle  ? llapi_analog[63:56] : pdl_usb[0]; 
-		pdl[1] = use_llapi_paddle2 ? llapi_analog2[63:56] : pdl_usb[0];
-		pdl[2] = pdl_usb[1];
-		pdl[3] = pdl_usb[2];
-	end else begin
-		pdl[0] = pdl_usb[0];
-		pdl[1] = pdl_usb[1];
-		pdl[2] = pdl_usb[2];
-		pdl[3] = pdl_usb[3];
-	end
+// Existing paddle candidate allocation and motion-based selector are retained.
+reg [7:0] pdl[4];
+always @* begin
+    if (use_llapi_paddle && use_llapi_paddle2) begin
+        pdl[0] = llapi_analog[63:56];
+        pdl[1] = llapi_analog2[63:56];
+        pdl[2] = pdl_usb[0];
+        pdl[3] = pdl_usb[1];
+    end else if (use_llapi_paddle || use_llapi_paddle2) begin
+        pdl[0] = use_llapi_paddle ? llapi_analog[63:56] : pdl_usb[0];
+        pdl[1] = use_llapi_paddle2 ? llapi_analog2[63:56] : pdl_usb[0];
+        pdl[2] = pdl_usb[1];
+        pdl[3] = pdl_usb[2];
+    end else begin
+        pdl[0] = pdl_usb[0];
+        pdl[1] = pdl_usb[1];
+        pdl[2] = pdl_usb[2];
+        pdl[3] = pdl_usb[3];
+    end
 end
 
-
-//Controller string provided by core for reference (order is important)
-//Controller specific mapping based on type. More info here : https://docs.google.com/document/d/12XpxrmKYx_jgfEPyw-O2zex1kTQZZ-NSBdLO2RQPRzM/edit
-//llapi_Buttons id are HID id - 1
-
-//Port 1 mapping
-
-always_comb begin
-        // if saturn controller, move select button to Z
-        if (llapi_type == 8 || llapi_type == 3) begin
-            joy_ll_a = use_llapi_gun ? 8'd0 : use_llapi_paddle ? {7'd0,llapi_buttons[0] | llapi_buttons[24]} : {
-                llapi_buttons[24], llapi_buttons[25], llapi_buttons[26], llapi_buttons[27],
-                llapi_buttons[5],  llapi_buttons[6],  llapi_buttons[0],  llapi_buttons[1]
-            };
-        end else begin
-            joy_ll_a = use_llapi_gun ? 8'd0 : use_llapi_paddle ? {7'd0,llapi_buttons[0] | llapi_buttons[24]} : {
-                llapi_buttons[24], llapi_buttons[25], llapi_buttons[26], llapi_buttons[27],
-                llapi_buttons[5],  llapi_buttons[4],  llapi_buttons[0],  llapi_buttons[1]
-            };
-        end
-end
-
-//Port 2 mapping
-
-always_comb begin
-        // if saturn controller, move select button to Z
-        if (llapi_type2 == 8 || llapi_type2 == 3) begin
-            joy_ll_b = use_llapi_gun2 ? 8'd0 : use_llapi_paddle2 ? {7'd0,llapi_buttons2[0] | llapi_buttons2[24]} : {
-                llapi_buttons2[24], llapi_buttons2[25], llapi_buttons2[26], llapi_buttons2[27],
-                llapi_buttons2[5],  llapi_buttons2[6],  llapi_buttons2[0],  llapi_buttons2[1]
-            };
-        end else begin
-            joy_ll_b = use_llapi_gun2 ? 8'd0 : use_llapi_paddle2 ? {7'd0,llapi_buttons2[0] | llapi_buttons2[24]} : {
-                llapi_buttons2[24], llapi_buttons2[25], llapi_buttons2[26], llapi_buttons2[27],
-                llapi_buttons2[5],  llapi_buttons2[4],  llapi_buttons2[0],  llapi_buttons2[1]
-            };
-        end
-end
-
-// Player / LLAPI port allocation
-always_comb begin
-        if (~use_llapi & use_llapi2) begin
-               	nes_joy_A = joy_ll_b;
-                nes_joy_B = joy_usb_0;
-				nes_joy_C = joy_usb_1;
-				nes_joy_D = joy_usb_2;
-        end else if (use_llapi & ~use_llapi2) begin
-               	nes_joy_A = joy_ll_a;
-                nes_joy_B = joy_usb_0;
-				nes_joy_C = joy_usb_1;
-				nes_joy_D = joy_usb_2;
-        end else if (use_llapi & use_llapi2) begin
-                nes_joy_A = joy_ll_a;
-                nes_joy_B = joy_ll_b;
-				nes_joy_C = joy_usb_0;
-				nes_joy_D = joy_usb_1;			
-        end else begin
-                nes_joy_A = 0;
-                nes_joy_B = 0;
-				nes_joy_C = 0;
-				nes_joy_D = 0;
-     
-		end
+// USER_IO: P1 latch/data 0/1, LED 2, P2 latch/data 4/5. Release unused 3/6.
+assign USER_OUT = {1'b1, llapi_data_o2, llapi_latch_o2, 1'b1,
+                   OSD_STATUS, llapi_data_o, llapi_latch_o};
+always @* begin
+    joypad1_data = {2'b0, mic, paddle_en & paddle_btn, joypad_bits[0]};
+    joypad2_data = joypad_bits2[0];
+    // Preserve $4017 peripheral priorities and light polarity.
+    if (use_llapi_gun) joypad2_data[4:3] = {llapi_buttons[0], ~llapi_buttons[1]};
+    else if (use_llapi_gun2) joypad2_data[4:3] = {llapi_buttons2[0], ~llapi_buttons2[1]};
+    else if (lightgun_en) joypad2_data[4:3] = {trigger, light};
+    if (paddle_en) joypad2_data[4:1] = {joypad_d4[0], paddle_btn, 1'b0, joypad_d4[0]};
+    if (status[34:32] == 6) joypad2_data[4:3] = {joypad_d4[0], joypad_d3[0]};
+    if (status[34:32] == 7) joypad2_data[4:1] = ~famtr;
 end
 
 //////////////////  END LLAPI   ///////////////////
@@ -949,7 +893,10 @@ wire       paddle_atr = paddle_en & status[32];
 
 //LLAPI
 //wire       paddle_btn = paddle_atr ? (joyA[4] | joyB[4] | joyC[4] | joyD[4]) : (joyA[10] | joyB[10] | joyC[10] | joyD[10]);
-wire       paddle_btn = (paddle_atr ? (joyA[4] | joyB[4] | joyC[4] | joyD[4]) : (joyA[10] | joyB[10] | joyC[10] | joyD[10])) | llapi_buttons[0] | llapi_buttons[24] | llapi_buttons2[0] | llapi_buttons2[24];
+wire paddle_btn = (paddle_atr ? (joyA[4] | joyB[4] | joyC[4] | joyD[4]) :
+                               (joyA[10] | joyB[10] | joyC[10] | joyD[10])) |
+                  (use_llapi_paddle && (llapi_buttons[0] || llapi_buttons[24])) |
+                  (use_llapi_paddle2 && (llapi_buttons2[0] || llapi_buttons2[24]));
 //END LLAPI
 
 always @(posedge clk) begin
