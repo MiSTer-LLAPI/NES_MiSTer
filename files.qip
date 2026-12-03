@@ -29,11 +29,22 @@ set_global_assignment -name SYSTEMVERILOG_FILE NES.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/nes_llapi_profile.sv
 set_global_assignment -name SYSTEMVERILOG_FILE rtl/llapi_snapshot_cdc.sv
 set_global_assignment -name SDC_FILE rtl/nes_llapi_cdc.sdc
+# Prevent router replication as well as physical synthesis inside the CDC mailbox.
+set_instance_assignment -name ADV_NETLIST_OPT_ALLOWED NEVER_ALLOW -entity llapi_snapshot_cdc -to *
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_RETIMING OFF -entity llapi_snapshot_cdc -to *
 set_instance_assignment -name PHYSICAL_SYNTHESIS_REGISTER_DUPLICATION OFF -entity llapi_snapshot_cdc -to *
 set_instance_assignment -name PHYSICAL_SYNTHESIS_ASYNCHRONOUS_SIGNAL_PIPELINING OFF -entity llapi_snapshot_cdc -to *
 set_instance_assignment -name PRESERVE_REGISTER ON -entity llapi_snapshot_cdc -to *
-set_instance_assignment -name PRESERVE_FANOUT_FREE_NODE ON -entity llapi_snapshot_cdc -to *
+# This assignment does not support wildcards in Quartus 20. Enumerate the
+# nonconstant 112-bit report payload and its validity register explicitly.
+for {set llapi_preserve_bit 0} {$llapi_preserve_bit < 112} {incr llapi_preserve_bit} {
+    if {$llapi_preserve_bit >= 28 && $llapi_preserve_bit <= 31} {continue}
+    foreach llapi_preserve_reg {holding dst_data} {
+        set_instance_assignment -name PRESERVE_FANOUT_FREE_NODE ON -entity llapi_snapshot_cdc -to [format {%s[%d]} $llapi_preserve_reg $llapi_preserve_bit]
+    }
+}
+set_instance_assignment -name PRESERVE_FANOUT_FREE_NODE ON -entity llapi_snapshot_cdc -to {holding[112]}
+unset llapi_preserve_bit llapi_preserve_reg
 set_instance_assignment -name DONT_MERGE_REGISTER ON -entity llapi_snapshot_cdc -to *
 set_instance_assignment -name SYNCHRONIZER_IDENTIFICATION FORCED -entity llapi_snapshot_cdc -to arrived_meta
 set_instance_assignment -name SYNCHRONIZER_IDENTIFICATION FORCED -entity llapi_snapshot_cdc -to returned_meta
