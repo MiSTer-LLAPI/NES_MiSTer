@@ -771,26 +771,24 @@ wire llapi_accept = llapi_raw_en && llapi_raw_valid &&
 wire llapi_accept2 = llapi_raw_en2 && llapi_raw_valid2 &&
                     llapi_raw_type2 != 8'd0 && llapi_raw_type2 != 8'hff;
 
-LLAPI llapi (
+llapi_controller_port #(.EXTENDED_POLL_ACK(1)) llapi (
     .CLK_50M(CLK_50M), .LLAPI_SYNC(joypad_out[0]),
     .IO_LATCH_IN(USER_IN[0]), .IO_LATCH_OUT(llapi_latch_o),
     .IO_DATA_IN(USER_IN[1]), .IO_DATA_OUT(llapi_data_o),
     .ENABLE(~llapi_src_reset), .LLAPI_BUTTONS(llapi_raw_buttons),
     .LLAPI_ANALOG(llapi_raw_analog), .LLAPI_TYPE(llapi_raw_type),
     .LLAPI_EN(llapi_raw_en), .LLAPI_VALID(llapi_raw_valid),
-    .LLAPI_UPDATE(llapi_raw_update),
-    // Keep Zapper fast polling entirely in the 50 MHz source domain.
-    .fast(llapi_accept && llapi_raw_type == 8'd28)
+    // Enhanced1.2 immediate repoll preserves accelerated Zapper polling.
+    .LLAPI_UPDATE(llapi_raw_update)
 );
-LLAPI llapi2 (
+llapi_controller_port #(.EXTENDED_POLL_ACK(0)) llapi2 (
     .CLK_50M(CLK_50M), .LLAPI_SYNC(joypad_out[0]),
     .IO_LATCH_IN(USER_IN[4]), .IO_LATCH_OUT(llapi_latch_o2),
     .IO_DATA_IN(USER_IN[5]), .IO_DATA_OUT(llapi_data_o2),
     .ENABLE(~llapi_src_reset), .LLAPI_BUTTONS(llapi_raw_buttons2),
     .LLAPI_ANALOG(llapi_raw_analog2), .LLAPI_TYPE(llapi_raw_type2),
     .LLAPI_EN(llapi_raw_en2), .LLAPI_VALID(llapi_raw_valid2),
-    .LLAPI_UPDATE(llapi_raw_update2),
-    .fast(llapi_accept2 && llapi_raw_type2 == 8'd28)
+    .LLAPI_UPDATE(llapi_raw_update2)
 );
 
 llapi_snapshot_cdc #(.WIDTH(112)) llapi_bridge1 (

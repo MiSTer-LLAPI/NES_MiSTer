@@ -1,4 +1,4 @@
-# NES LLAPI controller compatibility
+# NES Enhanced LLAPI 1.2 controller compatibility
 
 ## Scope and status
 
@@ -9,13 +9,17 @@ a complete LLAPI report. USB supplies functions absent on that physical pad,
 independently for each player. No profile menu is added, and detection does not
 change the selected NES peripheral mode.
 
-**This is source-level gamepad compatibility. It does not emulate a native NTT
-keypad on NES.** The added numeric buttons are ignored by the standard NES pad
-path. Quartus compilation, fitting, full-core timing, physical CDC analysis and
-real controller/adapter tests remain pending. The five functional simulation
-cases pass, including 44,258 mapping/peripheral assertions and 140 assertions
-from 30 actual pin-level reports. This change produces no RBF or Update All
-release by itself.
+This Enhanced1.2 revision builds on the previously published profile source
+`6a535b98f34990088b25867ca01c55ba1e2d1a11`. It retains the profile maps, USB
+ownership, peripheral priorities, serializer and CDC constraints. Each workflow
+run records actual compiler, RBF and timing results in `BUILD.json`.
+
+**The NTT profile supplies compatible gamepad functions; it does not emulate a
+native NTT keypad on NES.** The added numeric buttons remain outside the
+standard NES pad path. Functional simulations do not establish full-path CDC
+acceptance or real controller/adapter behavior. The reproducible suite retains
+44,258 mapping/peripheral assertions and exercises real pin-level reports,
+coherent crossing and the actual NES serial output.
 
 ## Automatically selected gamepad mappings
 
@@ -70,7 +74,9 @@ type0 reports containing button activity.
 
 A held USB button cannot keep an LLAPI-owned action pressed after its physical
 button is released. The composition is `(USB & ~owned_functions) | LLAPI`.
-Invalid, disconnected, partial or disabled reports own no gamepad functions.
+Invalid, disconnected or disabled reports own no gamepad functions. During
+a new partial frame the previous complete snapshot remains active until the
+receive watchdog releases it; partial bytes never acquire ownership.
 The Atari keypad owns none of the standard NES pad functions, so all of that
 player's USB pad remains available.
 
@@ -95,8 +101,10 @@ The [base wrapper][wrapper] already supported Zapper type28 and paddle types
 
 - Zapper trigger raw0 and inverted light raw1 still reach the existing `$4017`
   bits, with physical port1 priority over port2 and the prior USB/mouse fallback.
-  Zapper fast polling remains in the 50MHz driver domain. Its absent standard
-  gamepad functions can be supplied by the same player's USB pad.
+  Enhanced1.2 immediate repoll in the 50MHz driver domain replaces the old
+  Zapper-only `fast` scheduler input. The pin-level regression requires a
+  second complete Zapper report within2ms, preserving accelerated polling.
+  Its absent standard gamepad functions can be supplied by the same player's USB pad.
 - Paddles retain the dial byte, the original four-candidate allocation and its
   motion-based selector. Raw0 or normalized raw24 supplies the original A/trigger
   action; other gamepad functions are available from the same player's USB input.
@@ -129,20 +137,33 @@ its implementation.
 
 ## Complete reports and CDC
 
-The NES legacy driver was compared with the other cores before modification:
-its original SHA256 is
-`102ea7baf5e87f4b4b6279018d83ef97fd65f439258a70012a46d34e152b6a5a`.
-It has an additional `fast` input for lightguns. That input, poll scheduler,
-command bytes and every protocol timing constant are retained.
+This revision compiles the unchanged **Enhanced LLAPI 1.2** transport in
+`llapi/rtl/llapi_protocol.sv`, SHA-256
+`e25b23648bab350b452ddf95bc0c02bc0d53407a7751d3ca95de125f6c5de88a`.
+The shared `llapi/rtl/llapi_controller_port.sv` adapter connects each physical
+port to the existing profile and mailbox integration. The former `rtl/llapi.sv`
+is removed from this branch and every compiled source list, so this is a real
+transport upgrade. The earlier `feature/llapi-controller-profiles` branch and
+its previously published RBF remain available separately.
 
-The driver now commits identity, buttons and all analog bytes together after
-byte12 of a requested thirteen-byte status report. `LLAPI_VALID` identifies a
-complete report, and `LLAPI_UPDATE` marks publication. A changed identity first
-revokes validity, so old payload bytes cannot be decoded under a new type.
-Partial reads, timeouts, disable and reset release the report. An unsolicited
-packet cannot replace the last requested status. HAT values outside 0–7 cannot
-alias a direction. The existing mode-dependent analog-to-direction update also
-publishes an update if that legacy mode is used.
+The adapter disables automatic mode queries, mode writes and auxiliary/raw
+commands. Immediate repoll is enabled; extended poll acknowledgement is enabled
+only for physical port1, matching the native Enhanced1.2 reference. This
+migration does not add controller rumble or other command UI.
+
+Identity, all 24 raw buttons and all 72 analog/HAT bits commit together after a
+complete requested thirteen-byte status report. `LLAPI_VALID` describes that
+last complete snapshot, and `LLAPI_UPDATE` marks a publication or link fault.
+While the next report is incomplete, the last complete report remains coherent.
+No partial report is published; an aborted receive is eventually released by
+the receive watchdog. Timeouts, rejected identities, disable and reset also
+release ownership. IDs0, 0xf1, 0xfe and 0xff are rejected by Enhanced1.2.
+Unsolicited traffic cannot publish a replacement report; a collision with an
+active immediate repoll may instead invalidate the link and restore USB.
+
+The adapter preserves the cores' strict HAT convention: only full-byte values
+0–7 produce normalized directions, and values8–255 are neutral. Raw buttons and
+all analog bytes remain unchanged. This check is outside the canonical engine.
 
 A four-phase level handshake transfers each 112-bit record into the NES core
 clock domain before pad, OSD, lightgun or paddle decoding. A queued invalidation
@@ -176,22 +197,31 @@ python3 llapi/tests/run_tests.py --output /tmp/nes-llapi-validation.json
 Alternatively set `IVERILOG` and `VVP` to their executable paths. The runner
 extracts the actual mapping, peripheral and serial blocks from `NES.sv`; it does
 not maintain a substitute top-level implementation. The pin-level integration
-fixture instantiates the real legacy drivers and mailbox and exchanges status
+fixture instantiates the exact Enhanced1.2 engines, adapters and mailbox and exchanges status
 packets only through open-drain latch/data pins.
 
 Coverage includes all eight profiles on both ports, every numeric-key
 combination, all HAT bytes, full X/Y ranges, all other identities' legacy button
-maps, invalid and partial reports, type-change barriers, unsolicited frames,
-disconnect/OSD/PLL reset, Zapper fast polling and polarity, paddle candidate
+maps, invalid reports, atomic type changes, partial-frame retention and
+watchdog release, unsolicited frames,
+disconnect/OSD/PLL reset, Zapper immediate repoll and polarity, paddle candidate
 selection/validity, same-player USB, swap, FourScore signatures, Piano, microphone,
 PowerPad and Family Trainer. The generic mailbox regression runs at destination
 half-periods of 7/23/24ns with a 10ns source half-period, including a stalled
 destination and rapid invalidation/reconnect. Tcl checks exact physical endpoint
 selection and rejects missing, duplicate or ambiguous matches.
 
-The runner also compares the menu, clock configuration, waveform constants,
-fast scheduler, existing serializer, special-input and savestate paths against
-the pinned base. Source hashes are written into the validation receipt.
+The runner also compares the menu, clock configuration, existing serializer,
+special-input and savestate paths against the pinned base. It independently
+verifies the canonical Enhanced1.2 engine hash, adapter hash and both compiled
+port bindings. Source hashes are written into the validation receipt.
+
+The shared Enhanced1.2 port bench runs for both physical ACK policies. It
+exchanges actual wire packets and checks strict HAT0–7/16/255 handling,
+nonconsecutive receive-start highs followed by valid reception, immediate
+repoll, invalid/error IDs, truncation without publication, watchdog release,
+recovery, extended/bounded poll ACK and disable/re-enable behavior. The peer
+never forces production registers. Results are included in `VALIDATION.json`.
 
 [types]: https://github.com/ulao/DeviceBuddy/blob/ebebde02951e61784d5d69d52e54f45d07fdb6ca/bliss_box_api.js
 [mapping]: https://docs.google.com/spreadsheets/d/1Bk3j5kaKfV1tOfzCq3GLKFsff027RdmwOuSfBLM3Ims/edit?usp=sharing
@@ -202,7 +232,7 @@ the pinned base. Source hashes are written into the validation receipt.
 
 ## Experimental compilation workflow
 
-The `feature/llapi-controller-profiles` branch has a workflow that runs the
+The `feature/llapi12-controller-profiles` branch has a workflow that runs the
 functional regression first, then compiles the explicit `NES` revision
 in a digest-pinned Quartus container. To reproduce the compile locally:
 
@@ -211,7 +241,9 @@ python3 llapi/build_candidate.py --revision NES --output /tmp/NES-llapi-build
 ```
 
 Use a new empty output directory and a clean committed source tree. The helper
-records the source commit/tree, hashes of all tracked inputs, original compiler
+rejects a missing or modified canonical Enhanced1.2 transport before compiling.
+It records driver version `1.2`, the exact driver hash and path, source
+commit/tree, hashes of all tracked inputs, original compiler
 reports, generated build ID, and any newly generated RBF. A fresh RBF is retained
 even if compilation or timing later fails; stale or empty files are never accepted.
 The workflow uploads this evidence on failure as well as success.

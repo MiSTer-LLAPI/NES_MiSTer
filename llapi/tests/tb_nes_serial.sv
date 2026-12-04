@@ -24,6 +24,11 @@ module tb_nes_serial;
     llapi_test_peer peer0(src_clk,user_out[0],user_out[1],p0_latch,p0_data);
     llapi_test_peer peer1(src_clk,user_out[4],user_out[5],p1_latch,p1_data);
     integer checks=0;
+    reg watch_partial=0;
+    reg [111:0] held_raw;
+    always @(negedge src_clk)
+        if(watch_partial && dut.llapi_raw_valid && dut.llapi_raw_update)
+            $fatal(1,"Partial frame emitted a valid UPDATE");
     task automatic check(input logic yes,input string message_text);
         checks++;
         if(yes !== 1'b1) $fatal(1,"%s valid=%b%b type=%0d/%0d pad=%h/%h",message_text,
@@ -88,20 +93,33 @@ module tb_nes_serial;
             check(dut.nes_joy_A===expected0 && dut.nes_joy_B===expected1,"all eight controller profiles over the actual serial wire and CDC");
             check(dut.nes_joy_C===8'h69 && dut.nes_joy_D===8'h96 && !dut.llapi_osd,"keypad numbers do not move other players or open OSD");
         end
-        // Type switches revoke validity at byte0, but publish identity only with byte12.
+        // A new identity cannot mix with old payload bytes. Enhanced1.2 keeps
+        // the complete NTT snapshot until the complete Jaguar frame commits.
+        peer0.prepare_status();
         fork
-            peer0.exchange(report(11,24'h000180,2,128));
+            peer0.status_bytes(report(11,24'h000180,2,128),13);
             begin
-                wait(!dut.llapi_raw_valid);clocks(100);
-                check(!dut.use_llapi && dut.nes_joy_A===8'hff,"type-change invalidation arrives before new raw payload");
-                check(dut.llapi_raw_type===8'd47,"new identity is not mixed with old bytes");
+                clocks(5000);
+                check(dut.use_llapi && dut.nes_joy_A===expected0,"old complete snapshot remains during the next frame");
+                check(dut.llapi_raw_type===8'd47 && dut.llapi_type===47,"new identity is not mixed with old bytes");
             end
         join
+        clocks(800);
         clocks(100);check(dut.nes_joy_A===8'h81 && dut.llapi_type===11,"Jaguar raw A7 and Right commit together");
         peer0.status_bytes(report(1,24'h080001,4,0),13);clocks(800);
-        check(dut.llapi_type===11 && dut.nes_joy_A===8'h81,"unsolicited 13-byte packet cannot overwrite requested status");
+        check((dut.use_llapi && dut.llapi_type===11 && dut.nes_joy_A===8'h81)
+              || (!dut.use_llapi && dut.nes_joy_A===8'hff),
+              "unsolicited frame cannot replace coherent state; a repoll collision may fault to USB");
+        peer0.exchange(report(11,24'h000180,2,128));clocks(100);
+        check(dut.use_llapi && dut.llapi_type===11 && dut.nes_joy_A===8'h81,"requested status recovers after unsolicited traffic");
+        held_raw={dut.llapi_raw_type,dut.llapi_raw_analog,dut.llapi_raw_buttons};watch_partial=1;
         peer0.prepare_status();peer0.status_bytes(report(1,24'h080001,4,0),2);clocks(100);
-        check(!dut.use_llapi && dut.nes_joy_A===8'hff,"partial report restores USB without a mixed profile");
+        check(dut.llapi_raw_valid && {dut.llapi_raw_type,dut.llapi_raw_analog,dut.llapi_raw_buttons}===held_raw
+              && dut.use_llapi && dut.llapi_type===11 && dut.nes_joy_A===8'h81,
+              "truncated next frame cannot replace the last complete Jaguar state");
+        clocks(60000);
+        check(!dut.use_llapi && dut.nes_joy_A===8'hff,"partial report watchdog restores USB without a mixed profile");
+        watch_partial=0;
         peer0.exchange(report(255,24'hffffff,4,0));clocks(100);
         check(!dut.use_llapi && !dut.llapi_osd && dut.nes_joy_A===8'hff,"searching identity rejects stale pad/OSD state");
         peer0.exchange(report(0,24'hffffff,4,0));clocks(100);
@@ -120,12 +138,12 @@ module tb_nes_serial;
         clocks(1000000);check(!dut.use_llapi && dut.nes_joy_A===8'hff,"unanswered polls eventually release held gamepad inputs");
         restart();
         peer0.exchange(report(28,24'h000001,15,128));clocks(100);
-        check(dut.use_llapi_gun && dut.llapi.fast && dut.joypad2_data[4:3]===2'b11 && dut.nes_joy_A===8'hff,
-              "Zapper trigger/light and source-domain fast polling survive coherent transfer");
+        check(dut.use_llapi_gun && dut.joypad2_data[4:3]===2'b11 && dut.nes_joy_A===8'hff,
+              "Zapper trigger/light survive coherent transfer through Enhanced1.2");
         before_fast=$time;
         peer0.exchange(report(28,24'h000002,15,128));clocks(100);
         check($time-before_fast<2000000 && dut.joypad2_data[4:3]===2'b00,
-              "Zapper's second status request uses fast cadence, not the normal 7ms period");
+              "Zapper's second real status request uses Enhanced1.2 immediate repoll within 2ms");
         restart();peer1.exchange(report(28,24'h000001,15,128));clocks(100);
         check(!dut.use_llapi_gun && dut.use_llapi_gun2 && dut.joypad2_data[4:3]===2'b11 && dut.nes_joy_A===8'hff,
               "physical port2 alone supplies Zapper without stealing P1's USB pad");
@@ -137,8 +155,13 @@ module tb_nes_serial;
         clocks(100);
         check(dut.use_llapi_paddle && dut.use_llapi_paddle2 && dut.pdl[0]===8'd201 && dut.pdl[1]===8'd39 && dut.paddle_btn,
               "both real wire paddle reports retain dial and trigger paths");
+        held_raw={dut.llapi_raw_type,dut.llapi_raw_analog,dut.llapi_raw_buttons};watch_partial=1;
         peer0.prepare_status();peer0.status_bytes(report(42,24'h000000,15,5),2);clocks(100);
-        check(!dut.use_llapi_paddle && dut.pdl[0]===8'd10,"aborted type42 frame cannot select its stale paddle dial");
+        check(dut.llapi_raw_valid && {dut.llapi_raw_type,dut.llapi_raw_analog,dut.llapi_raw_buttons}===held_raw
+              && dut.use_llapi_paddle && dut.pdl[0]===8'd201, "partial paddle report retains only the previous complete dial");
+        clocks(60000);
+        check(!dut.use_llapi_paddle && dut.pdl[0]===8'd10,"type42 watchdog releases the last complete paddle dial");
+        watch_partial=0;
         restart();
         fork
             peer0.exchange(report(18,24'h000022,2,128));

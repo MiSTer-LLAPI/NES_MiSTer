@@ -12,6 +12,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[2]
 BASE = '153f7f5877cecd36643c9663056297cbc3d2131a'
+MIGRATION_BASE = '6a535b98f34990088b25867ca01c55ba1e2d1a11'
 
 
 def segment(text, first, last):
@@ -68,15 +69,22 @@ def preserved_baseline():
         original = subprocess.check_output(['git', 'show', BASE + ':' + filename], cwd=ROOT)
         if original != (ROOT / filename).read_bytes():
             raise SystemExit('Unexpected modification of clock/build file: ' + filename)
-    driver = (ROOT / 'rtl/llapi.sv').read_text()
-    old_driver = subprocess.check_output(['git', 'show', BASE + ':rtl/llapi.sv'], cwd=ROOT, text=True)
-    timing = r'^\s*TIME_[A-Z_]+\s*=.*$'
-    if re.findall(timing, driver, re.M) != re.findall(timing, old_driver, re.M):
-        raise SystemExit('Unexpected LLAPI waveform timing change')
-    fast = 'end else if ((sync_counter >= (((poll_offset < (poll_time - TIME_BUFFER)) && enable) ?\n\t\t\t\t(poll_time - poll_offset) : poll_time)) || fast) begin'
-    if fast not in driver or fast not in old_driver:
-        raise SystemExit('Unexpected LLAPI fast-poll scheduler change')
-    return list(checks) + ['PLL/SDC/QSF unchanged', 'LLAPI timing constants and fast scheduler unchanged']
+    driver = ROOT / 'llapi/rtl/llapi_protocol.sv'
+    assert hashlib.sha256(driver.read_bytes()).hexdigest() == 'e25b23648bab350b452ddf95bc0c02bc0d53407a7751d3ca95de125f6c5de88a', 'Noncanonical Enhanced1.2 engine'
+    assert hashlib.sha256((ROOT / 'llapi/rtl/llapi_controller_port.sv').read_bytes()).hexdigest() == 'c049811ae75104598d4872e109aef84447cbd41024aec600795968194fb48e75', 'Unexpected controller adapter change'
+    assert not (ROOT / 'rtl/llapi.sv').exists(), 'Legacy driver must not shadow Enhanced1.2'
+    for port in (0, 1):
+        instance = 'llapi2' if port else 'llapi'
+        assert f'llapi_controller_port #(.EXTENDED_POLL_ACK({1-port})) {instance}' in top
+    assert '.fast(' not in top, 'Enhanced1.2 uses immediate repoll, not the legacy fast input'
+    for config in list(ROOT.rglob('*.qsf')) + list(ROOT.rglob('*.qip')):
+        assert not re.search(r'SYSTEMVERILOG_FILE\s+rtl/llapi\.sv', config.read_text()), str(config)
+    qip = (ROOT / 'files.qip').read_text()
+    for path in ('llapi/rtl/llapi_protocol.sv', 'llapi/rtl/llapi_controller_port.sv'):
+        assert f'SYSTEMVERILOG_FILE {path}' in qip
+    return list(checks) + ['PLL/SDC/QSF unchanged', 'canonical Enhanced1.2 engine and controller adapter compiled',
+                           'legacy Zapper fast input replaced by universal immediate repoll']
+
 
 
 def main():
@@ -89,15 +97,19 @@ def main():
     if not all((iv, vv, tcl)):
         raise SystemExit('Install Icarus Verilog and Tcl, or set IVERILOG/VVP paths.')
     stable = preserved_baseline()
-    sources = [ROOT / 'rtl' / (name + '.sv') for name in
-               ('llapi', 'llapi_snapshot_cdc', 'nes_llapi_profile')]
+    sources = [ROOT / 'llapi/rtl/llapi_protocol.sv', ROOT / 'llapi/rtl/llapi_controller_port.sv']
+    sources += [ROOT / 'rtl' / (name + '.sv') for name in
+                ('llapi_snapshot_cdc', 'nes_llapi_profile')]
     hashed = sources + [ROOT / p for p in ('NES.sv', 'files.qip', 'rtl/nes_llapi_cdc.sdc')]
     cases = [('tb_nes_profiles', []), ('tb_nes_serial', []), ('tb_cdc_observer', [])]
     cases += [('tb_snapshot_cdc', ['-Ptb_snapshot_cdc.WIDTH=112',
                                   f'-Ptb_snapshot_cdc.DEST_HALF={half}'])
               for half in (7, 23, 24)]
+    cases += [('tb_llapi12_port', [f'-Ptb_llapi12_port.EXTENDED_ACK={ack}']) for ack in (0, 1)]
+    hashed += [ROOT / 'llapi/tests/tb_llapi12_port.sv', ROOT / 'llapi/tests/llapi_test_peer.sv']
     receipt = {'source': subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip(),
-               'base': BASE, 'quartus_compiled': False, 'hardware_tested': False,
+               'driver_version': '1.2', 'driver_path': 'llapi/rtl/llapi_protocol.sv',
+               'migration_base': MIGRATION_BASE, 'base': BASE, 'quartus_compiled': False, 'hardware_tested': False,
                'preserved_baseline': stable, 'cases': [],
                'source_sha256': {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest()
                                  for p in hashed}}
@@ -117,8 +129,8 @@ def main():
             result = subprocess.run([vv, str(exe)], cwd=ROOT, text=True,
                                     capture_output=True, timeout=180)
             print(result.stdout.strip(), flush=True)
-            if result.returncode:
-                raise SystemExit(result.stderr or case + ' failed')
+            if result.returncode or 'PASS ' not in result.stdout:
+                raise SystemExit(result.stderr or case + ' failed or missed its non-vacuous PASS checkpoint')
             receipt['cases'].append({'name': case, 'parameters': parameters,
                                      'result': 'PASS', 'log': result.stdout})
     result = subprocess.run([tcl, str(ROOT / 'llapi/tests/test_cdc_constraints.tcl'),

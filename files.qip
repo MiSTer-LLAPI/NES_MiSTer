@@ -21,7 +21,8 @@ set_global_assignment -name SYSTEMVERILOG_FILE rtl/savestate_ui.sv
 set_global_assignment -name VERILOG_FILE rtl/nes.v
 set_global_assignment -name VERILOG_FILE rtl/dsp.v
 set_global_assignment -name VERILOG_FILE rtl/compat.v
-set_global_assignment -name SYSTEMVERILOG_FILE rtl/llapi.sv
+set_global_assignment -name SYSTEMVERILOG_FILE llapi/rtl/llapi_protocol.sv
+set_global_assignment -name SYSTEMVERILOG_FILE llapi/rtl/llapi_controller_port.sv
 set_global_assignment -name SDC_FILE NES.sdc
 set_global_assignment -name SYSTEMVERILOG_FILE NES.sv
 
